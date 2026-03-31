@@ -6,6 +6,8 @@ import type { editor } from "monaco-editor";
 type Language = "javascript" | "typescript" | "python" | "html" | "css" | "markdown" | "json";
 type Proposal = { id: string; title: string; code: string; createdAt: number };
 type SnapshotSummary = { id: number; title: string; created_at: string; display_name?: string };
+type OcrResult = { text: string; language: string; lines: string[]; updatedAt: number };
+type OcrPage = { id: "editor-ocr"; title: string; type: "ocr"; closable: true };
 type ComparePage = {
   id: string;
   title: string;
@@ -16,7 +18,7 @@ type ComparePage = {
   originalCode: string;
   modifiedCode: string;
 };
-type WorkspacePage = { id: "editor-main"; title: string; type: "editor"; closable: false } | ComparePage;
+type WorkspacePage = { id: "editor-main"; title: string; type: "editor"; closable: false } | OcrPage | ComparePage;
 type PendingApproval = { proposalId: string; title: string };
 
 export default function Editor() {
@@ -40,6 +42,10 @@ function hello() {
   ]);
   const [activePageId, setActivePageId] = useState<string>("editor-main");
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  const [latestImageBase64, setLatestImageBase64] = useState<string>("");
+  const [latestImageName, setLatestImageName] = useState<string>("");
+  const [ocrResult, setOcrResult] = useState<OcrResult | null>(null);
+  const [ocrTextCode, setOcrTextCode] = useState<string>("");
 
   const backendBase = (import.meta as any)?.env?.VITE_BACKEND_URL || "http://127.0.0.1:8090";
   const activePage = pages.find((p) => p.id === activePageId) || pages[0];
@@ -47,6 +53,9 @@ function hello() {
   useCopilotReadable({ description: "当前编辑器的完整代码内容", value: code });
   useCopilotReadable({ description: "当前编辑器使用的编程语言", value: language });
   useCopilotReadable({ description: "代码总行数", value: code.split("\n").length });
+  useCopilotReadable({ description: "最近一次 OCR 识别文本", value: ocrResult?.text || "" });
+  useCopilotReadable({ description: "最近一次 OCR 识别语言", value: ocrResult?.language || "unknown" });
+  useCopilotReadable({ description: "最近一次上传图片文件名", value: latestImageName || "" });
 
   async function loadSnapshots() {
     try {
@@ -85,6 +94,43 @@ function hello() {
     } catch (e) {
       console.error("读取快照失败:", e);
       return null;
+    }
+  }
+
+  async function fileToBase64(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function runOcrRecognition(input?: { imageBase64?: string; imageUrl?: string }) {
+    const imageBase64 = input?.imageBase64 ?? latestImageBase64;
+    const imageUrl = input?.imageUrl;
+    if (!imageBase64 && !imageUrl) return "请先上传图片，或提供 imageUrl。";
+    try {
+      const res = await fetch(`${backendBase}/api/ocr/recognize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageBase64, imageUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) return `OCR 失败：${data?.detail || "未知错误"}`;
+      const result = data?.ocr || {};
+      const recognizedText = String(result.text || "");
+      setOcrResult({
+        text: recognizedText,
+        language: result.language || "unknown",
+        lines: Array.isArray(result.lines) ? result.lines : [],
+        updatedAt: Date.now(),
+      });
+      openOrFocusOcrPage(recognizedText);
+      return `OCR 完成，识别语言：${result.language || "unknown"}，共 ${(result.lines || []).length} 行文字。`;
+    } catch (e) {
+      console.error("OCR 请求失败:", e);
+      return "OCR 请求失败，请检查后端或阿里云配置。";
     }
   }
 
@@ -231,8 +277,18 @@ function hello() {
   }
 
   function closePage(pageId: string) {
+    if (pageId === "editor-main") return;
     setPages((prev) => prev.filter((p) => p.id !== pageId));
     if (activePageId === pageId) setActivePageId("editor-main");
+  }
+
+  function openOrFocusOcrPage(text: string) {
+    setOcrTextCode(text);
+    setPages((prev) => {
+      if (prev.some((p) => p.id === "editor-ocr")) return prev;
+      return [...prev, { id: "editor-ocr", title: "图片识别", type: "ocr", closable: true }];
+    });
+    setActivePageId("editor-ocr");
   }
 
   function updateComparePage(pageId: string, patch: Partial<ComparePage>) {
@@ -361,6 +417,13 @@ function hello() {
     },
   });
 
+  useCopilotAction({
+    name: "recognizeLatestImage",
+    description: "对最近上传的图片执行阿里云 OCR，并返回识别文本和语言。",
+    parameters: [],
+    handler: async () => runOcrRecognition(),
+  });
+
   async function applyLatestProposal() {
     if (!activeProposal) return;
     await applyProposalById(activeProposal.id);
@@ -401,6 +464,22 @@ function hello() {
         </div>
 
         <div className="editor-controls">
+          <label className="upload-btn" title="上传图片用于 OCR">
+            上传图片
+            <input
+              type="file"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const b64 = await fileToBase64(file);
+                setLatestImageBase64(b64);
+                setLatestImageName(file.name);
+              }}
+            />
+          </label>
+          <button onClick={() => runOcrRecognition()} disabled={!latestImageBase64}>图片 OCR</button>
           <select value={language} onChange={(e) => setLanguage(e.target.value as Language)}>
             <option value="javascript">JavaScript</option>
             <option value="typescript">TypeScript</option>
@@ -433,6 +512,22 @@ function hello() {
               scrollBeyondLastLine: false,
               automaticLayout: true,
               tabSize: 2,
+              wordWrap: "on",
+            }}
+          />
+        ) : activePage.type === "ocr" ? (
+          <MonacoEditor
+            height="100%"
+            language="markdown"
+            value={ocrTextCode}
+            onChange={(value) => setOcrTextCode(value || "")}
+            theme="vs-dark"
+            options={{
+              minimap: { enabled: false },
+              fontSize: 14,
+              lineNumbers: "on",
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
               wordWrap: "on",
             }}
           />
@@ -569,6 +664,7 @@ function hello() {
           <span className="badge">{language}</span>
           <span className="badge">候选组: {proposals.length}</span>
           <span className="badge">快照: {snapshots.length}</span>
+          <span className="badge">OCR: {ocrResult ? ocrResult.language : "none"}</span>
         </div>
         <div className="status-item">
           <span>⚡ 赛博协作模式</span>

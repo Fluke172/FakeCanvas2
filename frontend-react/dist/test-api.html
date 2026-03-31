@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>API 测试</title>
+</head>
+<body>
+    <h1>CopilotKit API 测试</h1>
+    <button onclick="testInfo()">测试 /api/copilotkit/info</button>
+    <button onclick="testCopilotkit()">测试 /api/copilotkit (POST)</button>
+    <pre id="result"></pre>
+
+    <script>
+        async function testInfo() {
+            const result = document.getElementById('result');
+            try {
+                const response = await fetch('/api/copilotkit/info');
+                const data = await response.json();
+                result.textContent = 'GET /api/copilotkit/info:\n' + JSON.stringify(data, null, 2);
+                console.log('Agents:', data.agents);
+                console.log('Agents length:', data.agents?.length);
+            } catch (error) {
+                result.textContent = 'Error: ' + error.message;
+            }
+        }
+
+        async function testCopilotkit() {
+            const result = document.getElementById('result');
+            try {
+                const response = await fetch('/api/copilotkit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ method: 'info' })
+                });
+                const data = await response.json();
+                result.textContent = 'POST /api/copilotkit:\n' + JSON.stringify(data, null, 2);
+            } catch (error) {
+                result.textContent = 'Error: ' + error.message;
+            }
+        }
+
+        // 自动测试
+        window.onload = () => {
+            testInfo();
+        };
+    </script>
+</body>
+</html>

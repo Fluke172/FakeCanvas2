@@ -1,5 +1,5 @@
 """
-真正的 CopilotKit Agent 实现
+nn真正的 CopilotKit Agent 实现
 使用 LangGraph 和 CopilotKit Python SDK
 """
 from fastapi import FastAPI, Request, HTTPException
@@ -9,6 +9,13 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Annotated
 import os
 import json
+import urllib.request
+import urllib.error
+import urllib.parse
+import urllib3
+import re
+import uuid
+import base64
 from dotenv import load_dotenv
 import sqlite3
 from datetime import datetime
@@ -85,6 +92,23 @@ class SetLanguageInput(BaseModel):
     """设置语言的输入"""
     language: str = Field(description="编程语言：javascript, typescript, python, html, css, markdown")
 
+
+class OcrRecognizeRequest(BaseModel):
+    """OCR 识别请求"""
+    imageBase64: Optional[str] = Field(default=None, description="图片 base64（可带 data:image/...;base64, 前缀）")
+    imageUrl: Optional[str] = Field(default=None, description="图片 URL")
+
+
+class LanguageDetectRequest(BaseModel):
+    """语言识别请求"""
+    text: str = Field(description="需要识别语言的文本")
+
+
+class SpeechRecognizeRequest(BaseModel):
+    """语音识别请求"""
+    audioBase64: str = Field(description="音频 base64（可带 data:audio/...;base64, 前缀）")
+    audioFormat: Optional[str] = Field(default="pcm", description="音频格式，如 pcm/wav/amr/m4a")
+
 # ============================================
 # Agent 工具函数
 # ============================================
@@ -127,6 +151,273 @@ def set_language_tool(language: str) -> str:
         "type": "setLanguage",
         "language": language
     })
+
+
+def _normalize_base64_image(image_base64: str) -> str:
+    text = (image_base64 or "").strip()
+    if "," in text and text.startswith("data:"):
+        text = text.split(",", 1)[1]
+    return text.strip()
+
+
+def _detect_text_language(text: str) -> str:
+    if not text.strip():
+        return "unknown"
+    zh_count = len(re.findall(r"[\u4e00-\u9fff]", text))
+    latin_count = len(re.findall(r"[A-Za-z]", text))
+    digit_count = len(re.findall(r"\d", text))
+    total = max(len(text), 1)
+    if zh_count / total > 0.18:
+        return "zh"
+    if latin_count / total > 0.25:
+        return "en"
+    if digit_count / total > 0.4:
+        return "numeric"
+    return "unknown"
+
+
+def aliyun_ocr_recognize(image_base64: Optional[str] = None, image_url: Optional[str] = None) -> Dict[str, Any]:
+    appcode = (os.getenv("ALIYUN_OCR_APPCODE") or "").strip()
+    endpoint = (os.getenv("ALIYUN_OCR_ENDPOINT") or "https://gjbsb.market.alicloudapi.com/ocrservice/advanced").strip()
+    if not appcode:
+        raise HTTPException(status_code=500, detail="未配置 ALIYUN_OCR_APPCODE")
+    if not image_base64 and not image_url:
+        raise HTTPException(status_code=400, detail="imageBase64 或 imageUrl 至少提供一个")
+
+    request_format = (os.getenv("ALIYUN_OCR_REQUEST_FORMAT") or "json").strip().lower()
+    service_mode = (os.getenv("ALIYUN_OCR_SERVICE_MODE") or "auto").strip().lower()
+    if service_mode == "auto":
+        if "advanced" in endpoint:
+            service_mode = "advanced"
+        elif "/api/predict/" in endpoint or "market.alicloudapi.com" in endpoint:
+            service_mode = "market_predict"
+        else:
+            service_mode = "advanced"
+
+    payload: Dict[str, Any] = {}
+    if service_mode == "market_predict":
+        # 市场 OCR 新接口通常要求 key 为 image
+        if image_base64:
+            payload["image"] = _normalize_base64_image(image_base64)
+        elif image_url:
+            payload["image"] = image_url
+    else:
+        if image_base64:
+            payload["img"] = _normalize_base64_image(image_base64)
+        if image_url:
+            payload["url"] = image_url
+        # advanced 接口通常要求 configure 字段为字符串 JSON
+        payload["configure"] = {
+        # 是否需要识别结果中每一行的置信度，默认不需要。 true：需要 false：不需要
+        "prob": False,
+        # 是否需要单字识别功能，默认不需要。 true：需要 false：不需要
+        "charInfo": True,
+        # 是否需要自动旋转功能，默认不需要。 true：需要 false：不需要
+        "rotate": False,
+        # 是否需要表格识别功能，默认不需要。 true：需要 false：不需要
+        "table": False,
+        # 字块返回顺序，false表示从左往右，从上到下的顺序，true表示从上到下，从左往右的顺序，默认false
+        "sortPage": False,
+        # 是否需要去除印章功能，默认不需要。true：需要 false：不需要
+        "noStamp": False,
+        # 是否需要图案检测功能，默认不需要。true：需要 false：不需要
+        "figure": False,
+        # 是否需要成行返回功能，默认不需要。true：需要 false：不需要
+        "row": False,
+        # 是否需要分段功能，默认不需要。true：需要 false：不需要
+        "paragraph": False,
+        # 图片旋转后，是否需要返回原始坐标，默认不需要。true：需要  false：不需要
+        "oricoord": True
+    }
+
+    request_body: bytes
+    content_type: str
+    if request_format == "form":
+        form_payload: Dict[str, str] = {}
+        for key, value in payload.items():
+            form_payload[key] = str(value)
+        request_body = urllib.parse.urlencode(form_payload).encode("utf-8")
+        content_type = "application/x-www-form-urlencoded; charset=UTF-8"
+    else:
+        request_body = json.dumps(payload).encode("utf-8")
+        content_type = "application/json; charset=UTF-8"
+
+    request = urllib.request.Request(
+        url=endpoint,
+        data=request_body,
+        headers={
+            "Authorization": f"APPCODE {appcode}",
+            "Content-Type": content_type,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=25) as resp:
+            body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="ignore")
+        status_code = e.code if isinstance(e.code, int) and 400 <= e.code <= 599 else 502
+        raise HTTPException(status_code=status_code, detail=f"阿里云 OCR 请求失败({endpoint}): {detail}")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"阿里云 OCR 调用异常: {str(e)}")
+
+    try:
+        data = json.loads(body)
+    except Exception:
+        raise HTTPException(status_code=502, detail="阿里云 OCR 返回非 JSON")
+
+    lines: list[str] = []
+    if isinstance(data.get("prism_wordsInfo"), list):
+        lines = [str(item.get("word", "")).strip() for item in data["prism_wordsInfo"] if str(item.get("word", "")).strip()]
+    elif isinstance(data.get("words_result"), list):
+        lines = [str(item.get("words", "")).strip() for item in data["words_result"] if str(item.get("words", "")).strip()]
+    elif isinstance(data.get("content"), str):
+        lines = [line.strip() for line in data["content"].splitlines() if line.strip()]
+
+    text = "\n".join(lines).strip()
+    language = _detect_text_language(text)
+    return {
+        "raw": data,
+        "lines": lines,
+        "text": text,
+        "language": language,
+    }
+
+
+def _extract_language_from_result(data: Any) -> str:
+    if isinstance(data, dict):
+        for key in ["language", "lang", "detected_language", "source_language", "sourceLanguage"]:
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for key in ["data", "result", "output"]:
+            nested = data.get(key)
+            lang = _extract_language_from_result(nested)
+            if lang:
+                return lang
+    if isinstance(data, list):
+        for item in data:
+            lang = _extract_language_from_result(item)
+            if lang:
+                return lang
+    return ""
+
+
+def _extract_transcript_from_result(data: Any) -> str:
+    if isinstance(data, dict):
+        for key in ["text", "transcript", "result", "sentence", "content", "asr_result"]:
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for key in ["data", "output"]:
+            nested = data.get(key)
+            text = _extract_transcript_from_result(nested)
+            if text:
+                return text
+    if isinstance(data, list):
+        texts: list[str] = []
+        for item in data:
+            text = _extract_transcript_from_result(item)
+            if text:
+                texts.append(text)
+        if texts:
+            return "\n".join(texts)
+    return ""
+
+
+def aliyun_language_detect(text: str) -> Dict[str, Any]:
+    content = (text or "").strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="text 不能为空")
+
+    appcode = (os.getenv("ALIYUN_OCR_APPCODE") or "").strip()
+    endpoint = (os.getenv("ALIYUN_LANG_ENDPOINT") or "").strip()
+    if not appcode:
+        raise HTTPException(status_code=500, detail="未配置 ALIYUN_OCR_APPCODE")
+    if not endpoint:
+        raise HTTPException(status_code=500, detail="未配置 ALIYUN_LANG_ENDPOINT")
+
+    request_format = (os.getenv("ALIYUN_LANG_REQUEST_FORMAT") or "json").strip().lower()
+    payload = {"text": content}
+
+    if request_format == "form":
+        request_body = urllib.parse.urlencode(payload).encode("utf-8")
+        content_type = "application/x-www-form-urlencoded; charset=UTF-8"
+    else:
+        request_body = json.dumps(payload).encode("utf-8")
+        content_type = "application/json; charset=UTF-8"
+
+    request = urllib.request.Request(
+        url=endpoint,
+        data=request_body,
+        headers={
+            "Authorization": f"APPCODE {appcode}",
+            "Content-Type": content_type,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as resp:
+            body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="ignore")
+        status_code = e.code if isinstance(e.code, int) and 400 <= e.code <= 599 else 502
+        raise HTTPException(status_code=status_code, detail=f"阿里云语言识别失败({endpoint}): {detail}")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"阿里云语言识别调用异常: {str(e)}")
+
+    try:
+        data = json.loads(body)
+    except Exception:
+        raise HTTPException(status_code=502, detail="阿里云语言识别返回非 JSON")
+
+    language = _extract_language_from_result(data) or _detect_text_language(content)
+    return {"raw": data, "language": language, "text": content}
+
+
+def aliyun_speech_recognize(audio_base64: str, audio_format: str = "pcm") -> Dict[str, Any]:
+    content = _normalize_base64_image(audio_base64)
+    if not content:
+        raise HTTPException(status_code=400, detail="audioBase64 不能为空")
+    try:
+        decoded = base64.b64decode(content, validate=False)
+    except Exception:
+        raise HTTPException(status_code=400, detail="audioBase64 base64 解码失败")
+    appcode = (os.getenv("ALIYUN_OCR_APPCODE") or "").strip()
+    endpoint = (os.getenv("ALIYUN_SPEECH_ENDPOINT") or "").strip()
+    if not appcode:
+        raise HTTPException(status_code=500, detail="未配置 ALIYUN_OCR_APPCODE")
+    if not endpoint:
+        raise HTTPException(status_code=500, detail="未配置 ALIYUN_SPEECH_ENDPOINT")
+    http = urllib3.PoolManager()
+    headers = {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'Authorization': 'APPCODE ' + appcode
+    }
+    payload: Dict[str, Any] = {
+        "format": "pcm",
+        "speech": content,
+        "len": len(decoded),
+    }
+
+    post_data = urllib.parse.urlencode(payload).encode("utf-8")
+    try:
+        response = http.request("POST", endpoint, body=post_data, headers=headers)
+        body = response.data.decode("utf-8")
+        if response.status >= 400:
+            raise HTTPException(status_code=int(response.status), detail=f"阿里云语音识别失败({endpoint}): {body}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"阿里云语音识别调用异常: {str(e)}")
+
+    try:
+        data = json.loads(body)
+    except Exception:
+        raise HTTPException(status_code=502, detail="阿里云语音识别返回非 JSON")
+
+    text = _extract_transcript_from_result(data)
+    return {"raw": data, "text": text}
 
 # 仅提议，不直接应用的代码候选
 def propose_code_tool(newCode: str, title: str | None = None) -> str:
@@ -266,6 +557,24 @@ async def api_delete_snapshot(snap_id: int):
         raise HTTPException(status_code=404, detail="snapshot not found")
     return {"success": True, "deleted_id": snap_id}
 
+
+@app.post("/api/ocr/recognize")
+async def api_ocr_recognize(payload: OcrRecognizeRequest):
+    result = aliyun_ocr_recognize(image_base64=payload.imageBase64, image_url=payload.imageUrl)
+    return {"success": True, "ocr": result}
+
+
+@app.post("/api/lang/detect")
+async def api_lang_detect(payload: LanguageDetectRequest):
+    result = aliyun_language_detect(payload.text)
+    return {"success": True, "language": result["language"], "raw": result["raw"]}
+
+
+@app.post("/api/speech/recognize")
+async def api_speech_recognize(payload: SpeechRecognizeRequest):
+    result = aliyun_speech_recognize(payload.audioBase64, payload.audioFormat or "pcm")
+    return {"success": True, "text": result["text"], "raw": result["raw"]}
+
 # ============================================
 # LangGraph Agents 构建（UI Graph 与 Backend Graph 分离）
 # ============================================
@@ -307,7 +616,17 @@ def create_ui_graph():
     def proposeCode(newCode: str, title: str = "AI 生成候选") -> str:
         """提出一个候选代码，不直接应用，交由前端对照与确认"""
         return propose_code_tool(newCode, title)
-    tools = [insertCode, replaceCode, deleteLines, replaceAllCode, setLanguage, proposeCode]
+    @tool
+    def recognizeImageOcr(imageBase64: str = "", imageUrl: str = "") -> str:
+        """使用阿里云 OCR 识别图片文字，并返回识别文本与语言判断"""
+        result = aliyun_ocr_recognize(image_base64=imageBase64 or None, image_url=imageUrl or None)
+        return json.dumps({
+            "type": "ocrResult",
+            "text": result["text"],
+            "lines": result["lines"],
+            "language": result["language"],
+        }, ensure_ascii=False)
+    tools = [insertCode, replaceCode, deleteLines, replaceAllCode, setLanguage, proposeCode, recognizeImageOcr]
     llm_with_tools = llm.bind_tools(tools)
     # 定义 Agent 节点
     async def ui_chatbot_stream(state: SteamState):
@@ -329,6 +648,7 @@ def create_ui_graph():
 3. deleteLines - 删除指定行
 4. replaceAllCode - 替换全部代码
 5. setLanguage - 切换编程语言
+6. recognizeImageOcr - 图片 OCR 与语言识别
 
 重要规则：
 - 当用户要求修改代码时，使用工具而不是返回代码让用户复制

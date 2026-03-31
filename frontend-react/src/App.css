@@ -104,6 +104,7 @@
 
 .editor-controls select,
 .editor-controls button,
+.upload-btn,
 .action-btn {
   padding: 8px 12px;
   background: linear-gradient(180deg, rgba(15, 23, 42, 0.95) 0%, rgba(13, 18, 32, 0.95) 100%);
@@ -117,6 +118,7 @@
 
 .editor-controls select:hover,
 .editor-controls button:hover,
+.upload-btn:hover,
 .action-btn:hover {
   border-color: rgba(147, 197, 253, 0.85);
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
@@ -126,6 +128,11 @@
 .action-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.upload-btn {
+  display: inline-flex;
+  align-items: center;
 }
 
 .editor-content {
@@ -377,6 +384,49 @@
   border-radius: 16px !important;
   box-shadow: 0 24px 50px rgba(2, 6, 23, 0.45) !important;
   backdrop-filter: blur(12px) !important;
+}
+
+.custom-chat-input {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+
+.custom-chat-textarea {
+  width: 100%;
+  min-height: 74px;
+  resize: vertical;
+  border-radius: 10px;
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  background: rgba(15, 23, 42, 0.95);
+  color: #e2e8f0;
+  padding: 10px;
+  outline: none;
+}
+
+.custom-chat-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.custom-chat-btn {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  background: rgba(30, 41, 59, 0.82);
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.custom-chat-btn.primary {
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.95), rgba(14, 116, 144, 0.95));
+}
+
+.custom-chat-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* Monaco editor unified style */
