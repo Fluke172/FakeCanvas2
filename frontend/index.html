@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Canvas 协作编辑器</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/editor/editor.main.css">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+            background: #1e1e1e;
+            color: #fff;
+            overflow: hidden;
+            height: 100vh;
+        }
+
+        .container {
+            display: flex;
+            height: 100vh;
+        }
+
+        .editor-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            background: #1e1e1e;
+        }
+
+        .sidebar {
+            width: 350px;
+            background: #252526;
+            border-left: 1px solid #3e3e42;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .editor-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 24px;
+            background: #252526;
+            border-bottom: 1px solid #3e3e42;
+        }
+
+        .title-input {
+            font-size: 18px;
+            font-weight: 600;
+            background: transparent;
+            border: none;
+            color: #fff;
+            outline: none;
+            padding: 8px 12px;
+            border-radius: 4px;
+            transition: background 0.2s;
+            flex: 1;
+            max-width: 400px;
+        }
+
+        .title-input:hover, .title-input:focus {
+            background: #2d2d30;
+        }
+
+        .editor-controls {
+            display: flex;
+            gap: 12px;
+            align-items: center;
+        }
+
+        .editor-controls select, .editor-controls button {
+            padding: 8px 16px;
+            background: #3c3c3c;
+            border: 1px solid #555;
+            color: #fff;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .editor-controls button {
+            background: #0e639c;
+            border: none;
+        }
+
+        .editor-controls button:hover {
+            background: #1177bb;
+        }
+
+        #editor-container {
+            flex: 1;
+        }
+
+        .sidebar-header {
+            padding: 16px;
+            border-bottom: 1px solid #3e3e42;
+        }
+
+        .sidebar-header h2 {
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        .chat-messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px;
+        }
+
+        .message {
+            margin-bottom: 16px;
+            padding: 12px;
+            border-radius: 8px;
+        }
+
+        .message.user {
+            background: #0e639c;
+            margin-left: 20px;
+        }
+
+        .message.assistant {
+            background: #2d2d30;
+            margin-right: 20px;
+        }
+
+        .chat-input-container {
+            padding: 16px;
+            border-top: 1px solid #3e3e42;
+        }
+
+        .chat-input {
+            width: 100%;
+            padding: 12px;
+            background: #3c3c3c;
+            border: 1px solid #555;
+            color: #fff;
+            border-radius: 4px;
+            resize: none;
+            font-family: inherit;
+        }
+
+        .send-button {
+            margin-top: 8px;
+            width: 100%;
+            padding: 10px;
+            background: #0e639c;
+            border: none;
+            color: #fff;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .send-button:hover {
+            background: #1177bb;
+        }
+
+        .quick-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 8px;
+            flex-wrap: wrap;
+        }
+
+        .quick-action {
+            padding: 6px 12px;
+            background: #3c3c3c;
+            border: 1px solid #555;
+            color: #fff;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        .quick-action:hover {
+            background: #464646;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="editor-panel">
+            <div class="editor-header">
+                <input type="text" id="title-input" class="title-input" value="未命名文档" />
+                <div class="editor-controls">
+                    <select id="provider-select" title="选择 AI 模型">
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="openai">OpenAI</option>
+                    </select>
+                    <select id="mode-select">
+                        <option value="text">文本</option>
+                        <option value="code">代码</option>
+                    </select>
+                    <select id="language-select">
+                        <option value="javascript">JavaScript</option>
+                        <option value="typescript">TypeScript</option>
+                        <option value="python">Python</option>
+                        <option value="html">HTML</option>
+                        <option value="css">CSS</option>
+                        <option value="markdown">Markdown</option>
+                    </select>
+                    <button id="clear-btn">清空</button>
+                </div>
+            </div>
+            <div id="editor-container"></div>
+        </div>
+
+        <div class="sidebar">
+            <div class="sidebar-header">
+                <h2>AI 助手</h2>
+            </div>
+            <div class="chat-messages" id="chat-messages">
+                <div class="message assistant">
+                    <p>你好！我是你的 Canvas 协作助手。我可以帮你：</p>
+                    <ul>
+                        <li>生成代码和文档</li>
+                        <li>优化和重构代码</li>
+                        <li>解释代码逻辑</li>
+                        <li>修复错误</li>
+                    </ul>
+                    <p>试试下面的快捷操作或直接告诉我你需要什么！</p>
+                </div>
+            </div>
+            <div class="chat-input-container">
+                <textarea id="chat-input" class="chat-input" rows="3" placeholder="告诉 AI 你想做什么..."></textarea>
+                <button id="send-btn" class="send-button">发送</button>
+                <div class="quick-actions">
+                    <button class="quick-action" data-action="写一个快速排序函数">快速排序</button>
+                    <button class="quick-action" data-action="优化这段代码">优化代码</button>
+                    <button class="quick-action" data-action="添加注释">添加注释</button>
+                    <button class="quick-action" data-action="解释这段代码">解释代码</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/loader.min.js"></script>
+    <script src="/static/app.js"></script>
+</body>
+</html>
